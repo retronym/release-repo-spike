@@ -6,7 +6,24 @@ The design is for projects where many people have write access to the library re
 
 SPIKE.md has the results, negative tests, costs and open questions: [SPIKE.md](SPIKE.md). The commands and run links are in [TRANSCRIPT.md](TRANSCRIPT.md). This README covers how the release path works and what it defends against.
 
-Publishing is a **dry run**: Publish signs with a throwaway test key and builds a Central Portal bundle, but uploads nothing.
+Publishing is a **dry run**: Promote signs with a throwaway test key and builds a Central Portal bundle, but uploads nothing.
+
+## Terms
+
+The workflow uses standard release-engineering terms: verify the source, build and **stage** a release candidate once, then **promote** those exact bytes through a gate. The table maps each term to this repository, to the Central Portal, and to SLSA.
+
+| Term | Here | Central Portal / SLSA |
+|---|---|---|
+| **Admission** (source verification) | The **Verify** job. It decides from the GitHub API alone whether a tag may be released, and resolves it to a commit SHA | SLSA Source track: reviewed, protected-branch source |
+| **Release candidate** | The unsigned files built from the verified SHA for the tag's version | — |
+| **Stage** | The **Stage** job builds the candidate and stages it, unsigned, as the workflow artifact `candidate`, with a SHA-256 manifest | Old OSSRH: a staging repository. Portal: an uploaded deployment that is not yet published |
+| **Promotion gate** | The `release` environment: a required reviewer who is not the dispatcher, admin bypass off, `main` only | — |
+| **Promote** | The **Promote** job, after approval. It checks the staged candidate against its manifest, signs it and assembles the deployment bundle. Upload is a dry run here | Portal: upload the bundle as a *deployment*, then *publish* it (or *drop* it) |
+| **Build once, promote** | The bytes promoted are the bytes staged. Promote never rebuilds; the manifest digest ties the two jobs together | Same principle as promoting a binary between repositories |
+| **Deployment bundle** | `central-deployment-bundle.zip`: Maven repository layout with `.asc`, `.md5`, `.sha1` | Portal upload format |
+| **Provenance / attestation** | `attest-build-provenance` over the promoted jars and POMs, signed as this repository's `release.yml` | SLSA Build provenance |
+
+GitHub's word "deployment" means the environment approval (the promotion gate). Central's "deployment" means an uploaded bundle. The docs say which they mean.
 
 ## Overview
 
@@ -22,9 +39,9 @@ flowchart TB
   subgraph REL["Release repository (this one, public)"]
     direction TB
     DISPATCH["workflow_dispatch<br/>repo + tag"] --> V["Verify<br/>API only, no code, no secrets"]
-    V -- "commit SHA" --> B["Build<br/>project code, no secrets,<br/>no token permissions"]
-    B -- "unsigned files +<br/>SHA-256 manifest" --> GATE{{"Environment release:<br/>required reviewer"}}
-    GATE --> P["Publish<br/>signing key, no project code"]
+    V -- "commit SHA" --> B["Stage<br/>build release candidate:<br/>project code, no secrets,<br/>no token permissions"]
+    B -- "staged candidate:<br/>unsigned files +<br/>SHA-256 manifest" --> GATE{{"Promotion gate<br/>environment release:<br/>required reviewer"}}
+    GATE --> P["Promote<br/>check, sign, bundle<br/>signing key, no project code"]
     POLL["poll.yml (optional)<br/>scheduled"] -.-> DISPATCH
   end
 
@@ -35,7 +52,7 @@ flowchart TB
   P --> OUT["Signed Central bundle<br/>+ provenance attestation<br/>(upload: dry run)"]
 ```
 
-The library repository is only ever *read*: through the public API in Verify and by a checkout at a fixed SHA in Build. Nothing in it can write to this repository or start a run here.
+The library repository is only ever *read*: through the public API in Verify and by a checkout at a fixed SHA in Stage. Nothing in it can write to this repository or start a run here.
 
 ## A release, step by step
 
@@ -45,9 +62,9 @@ sequenceDiagram
   actor Rev as Approver
   participant Lib as Library repo
   participant V as Verify job
-  participant B as Build job
+  participant B as Stage job
   participant Env as Environment "release"
-  participant P as Publish job
+  participant P as Promote job
 
   Dev->>Lib: merge reviewed PR into main
   Lib->>Lib: CI runs on push to main
@@ -57,16 +74,16 @@ sequenceDiagram
   V-->>V: summary: checks, PR, approver, build files changed since last release
   V->>B: commit SHA, version
   B->>Lib: checkout at SHA (no credentials persisted)
-  B-->>B: sbt +publish to a local directory, SHA-256 manifest
+  B-->>B: build release candidate (sbt +publish to a local directory)<br/>stage it unsigned as artifact "candidate" with a SHA-256 manifest
   B-->>B: summary: every file hash, manifest digest
-  B->>Env: request deployment
+  B->>Env: request promotion (deployment to "release")
   Env->>Rev: Review deployments
   Rev->>Env: approve (after reading both summaries)
   Env->>P: release secrets
-  P-->>P: manifest digest = Build output? files = manifest?<br/>paths = group/version?
+  P-->>P: manifest digest = Stage output? files = manifest?<br/>paths = group/version?
   P-->>P: gpg sign, md5/sha1, zip bundle
   P-->>P: attest build provenance
-  P-->>Dev: central-bundle.zip (dry run: no upload)
+  P-->>Dev: central-deployment-bundle.zip (dry run: no upload)
 ```
 
 ## Verify: what must hold before anything runs
@@ -90,7 +107,7 @@ flowchart TD
   G -->|no| X
   G -->|yes| H["configured CI workflow succeeded<br/>on push for this SHA?"]
   H -->|no| X
-  H -->|yes| OK["pass SHA + version to Build"]
+  H -->|yes| OK["pass SHA + version to Stage"]
 ```
 
 From here on, nothing uses the tag name. Every later step uses the commit SHA that Verify resolved, so moving the tag mid-run changes nothing.
@@ -111,20 +128,20 @@ flowchart TB
     W["Writers, branches, tags,<br/>workflows, settings"]
     CODE["Build definition,<br/>plugins, dependencies"]
   end
-  subgraph S["Semi-trusted: Build job"]
+  subgraph S["Semi-trusted: Stage job"]
     BJ["Runs CODE at a verified SHA<br/>no secrets · permissions: {} · cache-mode: none"]
   end
   subgraph T["Trusted: release repository main + environment"]
     VJ["Verify: API reads only"]
-    PJ["Publish: signing key<br/>runs only release-repo scripts"]
+    PJ["Promote: signing key<br/>runs only release-repo scripts"]
   end
   W -- "public API reads" --> VJ
   CODE --> BJ
-  BJ -- "files + manifest<br/>(hashes shown to approver,<br/>re-checked in Publish)" --> PJ
+  BJ -- "files + manifest<br/>(hashes shown to approver,<br/>re-checked in Promote)" --> PJ
   H(["Human approval"]) --> PJ
 ```
 
-The Build → Publish edge is where the design still needs trust. Build code cannot reach the key, but it decides what bytes get signed.
+The Stage → Promote edge is where the design still needs trust. Build code running in Stage cannot reach the key, but it decides what bytes get signed.
 
 ### Threats and mitigations
 
@@ -135,19 +152,19 @@ The Build → Publish edge is where the design still needs trust. Build code can
 | 3 | A tag on unreviewed, unmerged or red-CI code is released | Verify checks annotated tag, ancestry, PR merge commit, pre-merge approval by a maintainer other than the author, CI on push | Workflow code (`verify.sh`) | Verify trusts that the reviewed `ci.yml` is meaningful; a reviewed but weakened CI passes |
 | 4 | Mirrored tags trigger a workflow file supplied by the attacker | Tags are never mirrored here. `release.yml` triggers only on `workflow_dispatch` and always runs from this repo's `main` | Design and environment branch policy (`main` only) | None if the rule holds; adding any `push: tags` trigger would undo it |
 | 5 | Cache poisoned by pull-request CI is restored in a release | Separate repository (separate cache scope) and `cache-mode: none` on every job. No `cache:` on setup-java; `disk-cache: false` on setup-sbt | GitHub (`cache-mode`) | None found |
-| 6 | Malicious build code reads the key | Build and Publish are separate jobs on separate runners. Build gets no secret and `permissions: {}` | Workflow structure | None found |
-| 7 | Malicious build code tampers with this release's artifacts | Hashes are shown to the approver. Build files changed since the last release are listed. sbt jars are reproducible, so a rebuild can be compared | Human review | **Real.** Noticing it relies on a careful approver; an independent rebuild job would stop it (not built) |
-| 8 | Build emits extra artifacts, or artifacts for other coordinates or versions | Publish checks every path against the configured group, the tag's version and an allowed file-name pattern | Workflow code (`publish.sh`) | Artifact IDs within the group are not pinned |
-| 9 | The artifact is swapped between Build and Publish | The manifest digest passes as a job output. Publish checks the digest, then every file against the manifest, and rejects extra files | Workflow code | None found |
-| 10 | A compromised third-party action | Every action is pinned by commit SHA. Publish uses only checkout, download-artifact, attest-build-provenance and upload-artifact | Workflow code | Code at a pinned SHA is trusted as-is; composite actions may pull further dependencies (setup-sbt fetches a verification policy) |
+| 6 | Malicious build code reads the key | Stage and Promote are separate jobs on separate runners. Stage gets no secret and `permissions: {}` | Workflow structure | None found |
+| 7 | Malicious build code tampers with this release's artifacts | Hashes are shown to the approver. Build-definition files changed since the last release are listed. sbt jars are reproducible, so a rebuild can be compared | Human review | **Real.** Noticing it relies on a careful approver; an independent rebuild job would stop it (not built) |
+| 8 | Build code emits extra artifacts, or artifacts for other coordinates or versions | Promote checks every path against the configured group, the tag's version and an allowed file-name pattern | Workflow code (`publish.sh`) | Artifact IDs within the group are not pinned |
+| 9 | The artifact is swapped between Stage and Promote | The manifest digest passes as a job output. Promote checks the digest, then every file against the manifest, and rejects extra files | Workflow code | None found |
+| 10 | A compromised third-party action | Every action is pinned by commit SHA. Promote uses only checkout, download-artifact, attest-build-provenance and upload-artifact | Workflow code | Code at a pinned SHA is trusted as-is; composite actions may pull further dependencies (setup-sbt fetches a verification policy) |
 | 11 | A release-repo writer edits `release.yml` to dump the key | `main` changes only through PRs (ruleset, no bypass actors). The environment accepts deployments from `main` only | GitHub settings | The spike's ruleset requires 0 approvals (single account). Production needs ≥1 approval and CODEOWNERS on `.github/` and `scripts/` |
-| 12 | A release-repo writer dispatches a release of an arbitrary commit | The commit must pass Verify, and Publish needs an approver who is not the dispatcher | Workflow code and `prevent_self_review` | Two colluding maintainers |
+| 12 | A release-repo writer dispatches a release of an arbitrary commit | The commit must pass Verify, and Promote needs an approver who is not the dispatcher | Workflow code and `prevent_self_review` | Two colluding maintainers |
 | 13 | An approver rubber-stamps | Summaries show the PR, approver, CI run, build-file diff and hashes | Human | Real; process, not tooling |
 | 14 | A repository admin turns off the protections | `can_admins_bypass: false` stops skipping the gate, but not reconfiguring it. Settings are scripted in `configure-github.sh` for review | GitHub audit log | Real; keep admins few and watch the audit log |
 | 15 | Script injection through the `repo`/`tag` inputs | Inputs reach scripts only as environment variables. The repo must be on the allowlist; the tag must match a strict pattern. The build command comes from `repos.json`, not from the inputs | Workflow code | `run-name` interpolates the inputs, for display only |
 | 16 | A fork pull request against this repository | `release.yml` has no PR trigger. Fork PRs get no secrets, and the environment admits only `main` | GitHub | None found |
 | 17 | An approval minted by a bot ("Allow GitHub Actions to create and approve pull requests") | Verify counts only reviews whose author association is OWNER, MEMBER or COLLABORATOR and who did not open the PR | Workflow code | Leave that setting off in library repos (the spike turns it on to open PRs as a bot) |
-| 18 | Theft of the Central Portal token (real upload) | Lives only in the `release` environment; used only by Publish | GitHub | Central has no trusted publishing, so the token is long-lived and covers every namespace of its account. Use a dedicated account |
+| 18 | Theft of the Central Portal token (real upload) | Lives only in the `release` environment; used only by Promote | GitHub | Central has no trusted publishing, so the token is long-lived and covers every namespace of its account. Use a dedicated account |
 
 ### Why the release repository is public
 
@@ -163,8 +180,8 @@ On GitHub's Free and Team plans, environment required reviewers and blocking adm
    gh workflow run release.yml -R retronym/release-repo-spike -f repo=retronym/release-spike-lib -f tag=v1.2.3
    ```
 
-4. A second maintainer opens the run and reads the Verify and Build summaries, then approves the `release` deployment. GitHub does not let the dispatcher approve.
-5. Download `central-bundle` from the run. In a real setup, Publish would upload it to the Central Portal.
+4. A second maintainer opens the run and reads the Verify and Stage summaries, then approves the `release` deployment. GitHub does not let the dispatcher approve.
+5. Download `central-deployment-bundle` from the run. In a real setup, Promote would upload it to the Central Portal.
 
 ## Adding a library
 
@@ -196,10 +213,10 @@ Add an entry to [`config/repos.json`](config/repos.json) through a pull request:
 
 | Path | Purpose |
 |---|---|
-| [`.github/workflows/release.yml`](.github/workflows/release.yml) | Verify → Build → Publish |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) | Verify → Stage → Promote |
 | [`.github/workflows/poll.yml`](.github/workflows/poll.yml) | Scheduled dispatch for new `vX.Y.Z` tags |
 | [`scripts/verify.sh`](scripts/verify.sh) | Release preconditions, via the GitHub API |
-| [`scripts/manifest.sh`](scripts/manifest.sh) | Build-side manifest and summary |
-| [`scripts/publish.sh`](scripts/publish.sh) | Check, sign, bundle |
+| [`scripts/stage-manifest.sh`](scripts/stage-manifest.sh) | Staging manifest and summary |
+| [`scripts/promote.sh`](scripts/promote.sh) | Promotion checks, signing, deployment bundle |
 | [`scripts/configure-github.sh`](scripts/configure-github.sh) | Release repository settings |
 | [`config/repos.json`](config/repos.json) | Allowed libraries, group, CI workflow, build command |

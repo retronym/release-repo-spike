@@ -1,6 +1,6 @@
 # Transcript
 
-Commands and runs from the spike, in order. `L` is `retronym/release-spike-lib`, `R` is `retronym/release-repo-spike`.
+Commands and runs from the spike, in order. These runs predate the job renames (Build → Stage, Publish → Promote; artifacts `unsigned` → `candidate`, `central-bundle` → `central-deployment-bundle`). `L` is `retronym/release-spike-lib`, `R` is `retronym/release-repo-spike`.
 
 ## Setup
 

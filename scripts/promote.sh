@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Check the unsigned artifacts against the manifest the Build job produced, sign them,
-# and assemble a Central Portal bundle. Runs no project code.
-# Inputs (env): STAGING (downloaded artifact dir), EXPECTED_MANIFEST_SHA256, GROUP, VERSION,
+# Promote a staged release candidate: check it against the manifest the Stage job produced, sign it,
+# and assemble a Central Portal deployment bundle. Runs no project code.
+# Inputs (env): STAGING (downloaded candidate dir), EXPECTED_MANIFEST_SHA256, GROUP, VERSION,
 #               PGP_SECRET_KEY (ASCII-armoured), BUNDLE (output zip path).
 set -euo pipefail
 
-fail() { echo "::error title=publish::$*"; exit 1; }
+fail() { echo "::error title=promote::$*"; exit 1; }
 cd "$STAGING"
 
-# 1. The manifest is the one whose digest the approver saw in the Build job summary.
+# 1. The manifest is the one whose digest the approver saw in the Stage job summary.
 actual=$(sha256sum MANIFEST.sha256 | cut -d' ' -f1)
-[[ $actual == "$EXPECTED_MANIFEST_SHA256" ]] || fail "manifest digest $actual != build output $EXPECTED_MANIFEST_SHA256"
+[[ $actual == "$EXPECTED_MANIFEST_SHA256" ]] || fail "manifest digest $actual != Stage output $EXPECTED_MANIFEST_SHA256"
 
 # 2. Every file matches the manifest, and nothing outside it is present.
 sha256sum --strict -c MANIFEST.sha256
@@ -41,10 +41,10 @@ rm -rf "$GNUPGHOME"
 # 5. Central Portal bundle: the Maven repository layout, zipped.
 (cd repo && zip -q -r "$BUNDLE" .)
 {
-  echo "## Signed and bundled"
+  echo "## Promoted: signed and bundled"
   echo "Signing key fingerprint: \`$fpr\`"
   echo
   echo "Bundle \`$(basename "$BUNDLE")\` sha256 \`$(sha256sum "$BUNDLE" | cut -d' ' -f1)\`, $(unzip -l "$BUNDLE" | tail -1 | awk '{print $2}') files."
   echo
-  echo "**Dry run:** not uploaded. A real release would POST this zip to the Central Portal publisher API."
+  echo "**Dry run:** not uploaded. A real promotion would upload this bundle to the Central Portal as a deployment and publish it."
 } >> "$GITHUB_STEP_SUMMARY"
