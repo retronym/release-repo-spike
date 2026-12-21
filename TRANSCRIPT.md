@@ -90,3 +90,11 @@ gh workflow run release.yml -R R --ref inspect-job -f repo=L -f tag=v0.2.0
 ```
 
 [Run 50724003993](https://github.com/retronym/release-repo-spike/actions/runs/50724003993): Verify source, Build and stage candidate, and Inspect candidate (`ok: 8 files at io.github.retronym.releasespike:*:0.2.0`) succeeded. Promote was refused by the branch policy, as expected. The staged jars and POMs were compared with the `v0.2.0` bundle from run 50702350417: all 8 files were byte-identical.
+
+## Release v0.3.0 (with Inspect)
+
+PR 8 in L was approved by retronym before the merge, then merged. Annotated tag `v0.3.0` was pushed on merge commit `8425e0f…`, and `poll.yml` dispatched `release.yml` as github-actions[bot].
+
+[Run 50725838888](https://github.com/retronym/release-repo-spike/actions/runs/50725838888) sat in `queued` for about 4 minutes before starting. Verify source, Build and stage candidate, and Inspect candidate passed, and the run waited at `release`. retronym approved it. Promote reported `ok: candidate matches the manifest Inspect showed the approver` and built the bundle. Stage's annotations show `cache-mode: none` refusing both restore and save, plus setup-sbt's monitor-only launcher verification: `Attestation disabled: no token available for workflow_dispatch events`.
+
+Locally: all 8 jars and POMs have good signatures and matching `.sha1`. `gh attestation verify --repo R` passes, with signer `release.yml@refs/heads/main`.
