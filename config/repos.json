@@ -1,0 +1,7 @@
+{
+  "retronym/release-spike-lib": {
+    "group": "io.github.retronym.releasespike",
+    "ci_workflow": ".github/workflows/ci.yml",
+    "build": "sbt -batch \"set ThisBuild / version := \\\"$VERSION\\\"\" \"set ThisBuild / publishTo := Some(MavenCache(\\\"staging\\\", file(\\\"$STAGING\\\")))\" +publish"
+  }
+}
