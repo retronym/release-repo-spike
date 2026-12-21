@@ -11,7 +11,7 @@ Publishing is a **dry run**: Publish signs with a throwaway test key and builds 
 ## Overview
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph SRC["Library repository (e.g. release-spike-lib)"]
     direction TB
     PR["Reviewed pull request"] --> MAIN["main<br/>(ruleset: PRs only)"]
@@ -106,7 +106,7 @@ From here on, nothing uses the tag name. Every later step uses the commit SHA th
 ### Trust boundaries
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph U["Untrusted: library repository"]
     W["Writers, branches, tags,<br/>workflows, settings"]
     CODE["Build definition,<br/>plugins, dependencies"]
