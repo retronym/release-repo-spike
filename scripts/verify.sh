@@ -37,14 +37,14 @@ ok "commit is on \`$default\`"
 pr=$(gh api "repos/$REPO/commits/$sha/pulls" | jq -c --arg b "$default" --arg s "$sha" \
   '[.[] | select(.merged_at != null and .base.ref == $b and .merge_commit_sha == $s)] | first // empty')
 [[ -n $pr ]] || fail "commit $sha is not the merge commit of a pull request into $default"
-num=$(jq -r .number <<<"$pr"); author=$(jq -r .user.login <<<"$pr"); head=$(jq -r .head.sha <<<"$pr")
+num=$(jq -r .number <<<"$pr"); author=$(jq -r .user.login <<<"$pr"); head=$(jq -r .head.sha <<<"$pr"); merged_at=$(jq -r .merged_at <<<"$pr")
 ok "merge commit of PR [#$num]($(jq -r .html_url <<<"$pr")) by $author"
 
-# Approved by a maintainer other than the PR author, on the PR's final head commit.
-approver=$(gh api --paginate "repos/$REPO/pulls/$num/reviews" | jq -rs --arg a "$author" --arg h "$head" \
-  '[.[][] | select(.state == "APPROVED" and .user.login != $a and .commit_id == $h
+# Approved by a maintainer other than the PR author, on the PR's final head commit, before the merge.
+approver=$(gh api --paginate "repos/$REPO/pulls/$num/reviews" | jq -rs --arg a "$author" --arg h "$head" --arg m "$merged_at" \
+  '[.[][] | select(.state == "APPROVED" and .user.login != $a and .commit_id == $h and .submitted_at <= $m
      and (.author_association | IN("OWNER","MEMBER","COLLABORATOR")))] | first | .user.login // empty')
-[[ -n $approver ]] || fail "PR #$num has no approving review of its final commit by a maintainer other than its author"
+[[ -n $approver ]] || fail "PR #$num has no approval of its final commit, before the merge, by a maintainer other than its author"
 ok "PR approved by $approver"
 
 # CI green: the configured CI workflow ran on push for this exact commit and succeeded.
