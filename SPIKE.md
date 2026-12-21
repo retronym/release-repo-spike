@@ -21,18 +21,7 @@ The signing key is a throwaway ed25519 test key generated for the spike, stored 
 
 ## What enforces each check
 
-| Check | Enforced by |
-|---|---|
-| Only the release repository's `main` workflow can use the key | Setting: environment `release` allows deployments from `main` only. Setting: ruleset on `main` (PRs only, no force-push, no bypass) |
-| A human approves each publish | Setting: environment required reviewer, `prevent_self_review`, admin bypass off (public repository) |
-| Source repository workflows cannot reach the key | Platform: secrets and environments are per repository; a `workflow_dispatch` or reusable-workflow call from another repository is refused (see negative tests) |
-| Tag is annotated, on the default branch, from an approved, merged PR, with green CI | Workflow code: `scripts/verify.sh`, using the source repository's public API |
-| Default branch requires PRs | Setting in the source repository, *checked* by Verify, which does not trust it alone |
-| Release tags are not moved after the fact | Setting: tag ruleset in the source repository; also moot, since Verify pins the SHA |
-| Build code cannot read the key | Workflow structure: Build and Publish are separate jobs on separate runners; Build gets no secret and no token permissions |
-| No cache poisoning from CI | Separate repository (separate cache scope) plus `cache-mode: none` on every release job |
-| Artifacts signed are those built | Workflow code: manifest digest passed as a job output, re-checked in Publish |
-| Only expected coordinates are signed | Workflow code: path and file-name checks against the configured group and the tag's version |
+The [README](README.md#threats-and-mitigations) has the threat model: each threat, its mitigation, and whether a GitHub setting, the platform or workflow code enforces it.
 
 ## Result
 
