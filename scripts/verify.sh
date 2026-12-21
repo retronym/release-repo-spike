@@ -9,7 +9,7 @@ ok()   { echo "ok: $*"; echo "- $*" >> "$GITHUB_STEP_SUMMARY"; }
 echo "## Verify \`$REPO\` \`$TAG\`" >> "$GITHUB_STEP_SUMMARY"
 
 cfg=$(jq -ce --arg r "$REPO" '.[$r] // empty' config/repos.json) || fail "repository $REPO is not in config/repos.json"
-[[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?)$ ]] || fail "tag $TAG is not of the form vX.Y.Z[-suffix]"
+[[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?)$ ]] || fail "tag $TAG is not of the form vX.Y.Z[-suffix]"
 version=${BASH_REMATCH[1]}
 ok "repository is configured for release; version $version"
 
