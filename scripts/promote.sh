@@ -1,29 +1,19 @@
 #!/usr/bin/env bash
-# Promote a staged release candidate: check it against the manifest the Stage job produced, sign it,
-# and assemble a Central Portal deployment bundle. Runs no project code.
-# Inputs (env): STAGING (downloaded candidate dir), EXPECTED_MANIFEST_SHA256, GROUP, VERSION,
+# Promote a staged release candidate: recompute its manifest, require the digest Inspect showed the approver,
+# sign it, and assemble a Central Portal deployment bundle. Runs no project code.
+# Inputs (env): STAGING (downloaded candidate dir), EXPECTED_MANIFEST_SHA256 (from Inspect), GROUP, VERSION,
 #               PGP_SECRET_KEY (ASCII-armoured), BUNDLE (output zip path).
 set -euo pipefail
 
 fail() { echo "::error title=promote::$*"; exit 1; }
+here=$(cd "$(dirname "$0")" && pwd)
+
+# 1-3. Same normalisation, coordinate checks and manifest as Inspect; the digest must match what was approved.
+manifest=$RUNNER_TEMP/MANIFEST.sha256
+actual=$("$here/candidate.sh" "$STAGING" "$manifest")
+[[ $actual == "$EXPECTED_MANIFEST_SHA256" ]] || fail "manifest digest $actual != Inspect's $EXPECTED_MANIFEST_SHA256"
+echo "ok: candidate matches the manifest Inspect showed the approver"
 cd "$STAGING"
-
-# 1. The manifest is the one whose digest the approver saw in the Stage job summary.
-actual=$(sha256sum MANIFEST.sha256 | cut -d' ' -f1)
-[[ $actual == "$EXPECTED_MANIFEST_SHA256" ]] || fail "manifest digest $actual != Stage output $EXPECTED_MANIFEST_SHA256"
-
-# 2. Every file matches the manifest, and nothing outside it is present.
-sha256sum --strict -c MANIFEST.sha256
-diff <(cut -d' ' -f3- MANIFEST.sha256 | sort) <(find repo -type f | sort) || fail "files differ from the manifest"
-
-# 3. Only this release's coordinates: <group path>/<artifact>/<version>/<artifact>-<version>[-classifier].<ext>
-gpath=${GROUP//.//}
-while read -r f; do
-  [[ $f =~ ^repo/$gpath/([A-Za-z0-9._-]+)/${VERSION//./\\.}/([A-Za-z0-9._-]+)$ ]] || fail "unexpected path $f"
-  art=${BASH_REMATCH[1]}; file=${BASH_REMATCH[2]}
-  [[ $file =~ ^$art-${VERSION//./\\.}(-(sources|javadoc))?\.(jar|pom)$ ]] || fail "unexpected file name $f"
-done < <(cut -d' ' -f3- MANIFEST.sha256)
-echo "ok: $(wc -l < MANIFEST.sha256) files match the manifest and the coordinates $GROUP:*:$VERSION"
 
 # 4. Sign with the release key, in a throwaway keyring.
 export GNUPGHOME=$(mktemp -d)
@@ -34,7 +24,7 @@ while read -r f; do
   gpg --batch --quiet --verify "$f.asc" "$f"
   md5sum "$f" | cut -d' ' -f1 > "$f.md5"
   sha1sum "$f" | cut -d' ' -f1 > "$f.sha1"
-done < <(cut -d' ' -f3- MANIFEST.sha256)
+done < <(cut -d' ' -f3- "$manifest")
 gpg --batch --armor --export "$fpr" > "$RUNNER_TEMP/release-key.asc"
 rm -rf "$GNUPGHOME"
 

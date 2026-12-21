@@ -82,3 +82,11 @@ gh workflow run release.yml -R R --ref stage-promote-terms -f repo=L -f tag=v0.2
 ```
 
 [Run 50719874998](https://github.com/retronym/release-repo-spike/actions/runs/50719874998), using the renamed jobs: Verify source and Build and stage candidate succeeded and staged `candidate`. Promote candidate failed immediately: `Branch "stage-promote-terms" is not allowed to deploy to release due to environment protection rules.` In the Stage job, setup-sbt's internal `actions/cache` restore logged `cache read denied: token has no readable scopes`, which is `cache-mode: none` at work.
+
+## Inspect job, and a reproducibility check
+
+```
+gh workflow run release.yml -R R --ref inspect-job -f repo=L -f tag=v0.2.0
+```
+
+[Run 50724003993](https://github.com/retronym/release-repo-spike/actions/runs/50724003993): Verify source, Build and stage candidate, and Inspect candidate (`ok: 8 files at io.github.retronym.releasespike:*:0.2.0`) succeeded. Promote was refused by the branch policy, as expected. The staged jars and POMs were compared with the `v0.2.0` bundle from run 50702350417: all 8 files were byte-identical.
