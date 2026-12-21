@@ -26,7 +26,7 @@ The [README](README.md#threats-and-mitigations) has the threat model: each threa
 
 ## Result
 
-Release `v0.2.0` of the toy library went through end to end ([run](https://github.com/retronym/release-repo-spike/actions/runs/50702350417)): Verify passed, Stage produced 8 files for the two Scala versions, a human approved the `release` deployment, and Promote signed them and built a 40-file Central Portal bundle. Signatures, checksums and the provenance attestation verify locally.
+Release `v0.2.0` of the toy library went through end to end ([run](https://github.com/retronym/release-repo-spike/actions/runs/50702350417)): Verify passed, Stage produced 8 files for the two Scala versions, a human approved the `release` deployment, and Promote signed them and built a 40-file Central Portal bundle. Signatures, checksums and the provenance attestation verify locally. Release `v0.3.0` repeated this with the Inspect job in place ([run](https://github.com/retronym/release-repo-spike/actions/runs/50725838888)): Inspect and Promote computed the same manifest digest, and the bundle again verified locally.
 
 ## Negative tests
 
@@ -109,6 +109,8 @@ No published setup was found that matches this one exactly: a public release rep
 - **GitHub's own roadmap** ([2026 Actions security roadmap](https://github.blog/news-insights/product-news/whats-coming-to-our-github-actions-2026-security-roadmap/), March 2026). It plans secrets bound to environments, branches and workflow paths, secrets delivered to trusted reusable workflows without callers passing them, ruleset policies on which events and actors may start workflows (e.g. `workflow_dispatch` for maintainers only), and secret management separated from write access. If these ship, much of this design could live in the source repository itself. A separate repository would still keep a different set of writers. Check the changelog for what has shipped before choosing.
 
 ## Open questions
+
+- **Unverified toolchain download.** `sbt/setup-sbt` checks the sbt launcher's signature in monitor-only mode (`fail: false`). Under `permissions: {}` it also logs `Attestation disabled: no token available`. So the launcher Stage runs is effectively unverified. Pinning a launcher checksum in this repository, or a runner image with sbt preinstalled, would close that.
 
 - **Central token scope.** Central has no trusted publishing, so a long-lived Portal token stays in the environment, and it can publish to every namespace its account owns. One account per organisation, used only here, limits the damage.
 - **Admins of the release repository** can still change the environment's protections, rulesets and secrets. "Admin bypass off" stops admins skipping the approval, not reconfiguring it. Keeping that group small, and watching the audit log, is the control.
