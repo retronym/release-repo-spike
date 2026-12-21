@@ -32,14 +32,14 @@ flowchart TB
   subgraph SRC["Library repository (e.g. release-spike-lib)"]
     direction TB
     PR["Reviewed pull request"] --> MAIN["main<br/>(ruleset: PRs only)"]
-    MAIN --> CI["CI on push"]
+    MAIN --> CI["CI on PR and push<br/>compile + test<br/>(library repo runners)"]
     MAIN --> TAG["Annotated tag vX.Y.Z<br/>(tag ruleset: no move/delete)"]
   end
 
   subgraph REL["Release repository (this one, public)"]
     direction TB
     DISPATCH["workflow_dispatch<br/>repo + tag"] --> V["Verify<br/>API only, no code, no secrets"]
-    V -- "commit SHA" --> B["Stage<br/>build release candidate:<br/>project code, no secrets,<br/>no token permissions"]
+    V -- "commit SHA" --> B["Stage<br/>rebuild from source: compile + package<br/>(no tests) on release repo runner<br/>no secrets, no token permissions"]
     B -- "staged candidate:<br/>unsigned files +<br/>SHA-256 manifest" --> GATE{{"Promotion gate<br/>environment release:<br/>required reviewer"}}
     GATE --> P["Promote<br/>check, sign, bundle<br/>signing key, no project code"]
     POLL["poll.yml (optional)<br/>scheduled"] -.-> DISPATCH
@@ -53,6 +53,19 @@ flowchart TB
 ```
 
 The library repository is only ever *read*: through the public API in Verify and by a checkout at a fixed SHA in Stage. Nothing in it can write to this repository or start a run here.
+
+## Where the build and tests run
+
+| Step | Repository and runner | Runs project code? | What it does | Secrets / cache |
+|---|---|---|---|---|
+| CI | Library repo, its own runners, on every PR and push to `main` | Yes | Compiles and **tests** (`sbt +test`). Its outputs are thrown away | Library repo's own; cache allowed |
+| Verify | Release repo | No | Reads the API to check that CI **succeeded on push for this exact SHA** | None |
+| Stage | Release repo, fresh runner | Yes | **Rebuilds from source** at the verified SHA: compiles and packages (`+publish` to a local directory). **Does not run tests.** Its output is the candidate that gets signed | None; `permissions: {}`, `cache-mode: none` |
+| Promote | Release repo, fresh runner | No | Checks, signs and bundles Stage's bytes. Only this repo's scripts and gpg run | `release` environment secrets |
+
+So tests run once, in the library repository. The release repository relies on their result for the same commit rather than rerunning them, but it does not reuse CI's binaries: the released jars come from Stage's clean, cache-free rebuild. That keeps anything in the library repo's caches or runners out of the release, at the cost of one more compile.
+
+Adding `+test` before `+publish` in a library's `build` command would rerun the tests in Stage. It costs minutes and mostly guards against tests that pass only with CI's cache or environment. Compile and package run in Stage and nowhere else in the release repo; Promote never rebuilds ("build once, promote").
 
 ## A release, step by step
 
