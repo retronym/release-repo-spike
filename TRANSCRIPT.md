@@ -1,6 +1,6 @@
 # Transcript
 
-Commands and runs from the spike, in order. `L` is `retronym/release-spike-lib`, `R` is `retronym/release-repo-spike`.
+Commands and runs from the spike, in order. These runs predate the job renames (Build → Stage, Publish → Promote; artifacts `unsigned` → `candidate`, `central-bundle` → `central-deployment-bundle`). `L` is `retronym/release-spike-lib`, `R` is `retronym/release-repo-spike`.
 
 ## Setup
 
@@ -74,3 +74,11 @@ gh workflow run release.yml -R R -f repo=L -f tag=v0.2.0             # dispatche
 gh api repos/R/actions/runs/50703224802/pending_deployments           # current_user_can_approve: false
 gh run cancel 50703224802 -R R
 ```
+
+## Release workflow from a branch, and cache-mode
+
+```
+gh workflow run release.yml -R R --ref stage-promote-terms -f repo=L -f tag=v0.2.0
+```
+
+[Run 50719874998](https://github.com/retronym/release-repo-spike/actions/runs/50719874998), using the renamed jobs: Verify source and Build and stage candidate succeeded and staged `candidate`. Promote candidate failed immediately: `Branch "stage-promote-terms" is not allowed to deploy to release due to environment protection rules.` In the Stage job, setup-sbt's internal `actions/cache` restore logged `cache read denied: token has no readable scopes`, which is `cache-mode: none` at work.

@@ -20,7 +20,8 @@ concurrency:
 
 jobs:
   verify:
-    # Reads the GitHub API only. No project code, no secrets.
+    name: Verify source
+    # Admission: decide from the GitHub API alone whether this tag may be released. No project code, no secrets.
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -40,8 +41,10 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: scripts/verify.sh
 
-  build:
-    # Runs project code at the verified commit. No secrets, no token permissions, no cache.
+  stage:
+    name: Build and stage candidate
+    # Build the release candidate from the verified commit and stage it, unsigned, as a workflow artifact.
+    # Runs project code: no secrets, no token permissions, no cache.
     needs: verify
     runs-on: ubuntu-latest
     permissions: {}
@@ -69,7 +72,7 @@ jobs:
         env:
           SHA: ${{ needs.verify.outputs.sha }}
         run: test "$(git -C src rev-parse HEAD)" = "$SHA"
-      - name: Build unsigned artifacts
+      - name: Build the release candidate (unsigned)
         working-directory: src
         env:
           BUILD: ${{ needs.verify.outputs.build }}
@@ -77,19 +80,23 @@ jobs:
           STAGING: ${{ runner.temp }}/staging/repo
         run: bash -c "$BUILD"
       - id: manifest
+        name: Write the staging manifest
         env:
           STAGING: ${{ runner.temp }}/staging
-        run: release/scripts/manifest.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        run: release/scripts/stage-manifest.sh
+      - name: Stage the candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: unsigned
+          name: candidate
           path: ${{ runner.temp }}/staging
           if-no-files-found: error
           retention-days: 7
 
-  publish:
-    # Holds the signing key. Waits for a required reviewer; runs no project code.
-    needs: [verify, build]
+  promote:
+    name: Promote candidate
+    # Promotion: after a required reviewer approves, check the staged candidate, sign it and assemble
+    # the Central Portal deployment bundle. Holds the signing key; runs no project code.
+    needs: [verify, stage]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -103,17 +110,17 @@ jobs:
           path: release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: unsigned
+          name: candidate
           path: ${{ runner.temp }}/staging
       - name: Check, sign and bundle
         env:
           STAGING: ${{ runner.temp }}/staging
-          EXPECTED_MANIFEST_SHA256: ${{ needs.build.outputs.manifest_sha256 }}
+          EXPECTED_MANIFEST_SHA256: ${{ needs.stage.outputs.manifest_sha256 }}
           GROUP: ${{ needs.verify.outputs.group }}
           VERSION: ${{ needs.verify.outputs.version }}
           PGP_SECRET_KEY: ${{ secrets.PGP_SECRET_KEY }}
-          BUNDLE: ${{ runner.temp }}/central-bundle.zip
-        run: release/scripts/publish.sh
+          BUNDLE: ${{ runner.temp }}/central-deployment-bundle.zip
+        run: release/scripts/promote.sh
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -121,8 +128,8 @@ jobs:
             ${{ runner.temp }}/staging/repo/**/*.pom
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: central-bundle
+          name: central-deployment-bundle
           path: |
-            ${{ runner.temp }}/central-bundle.zip
+            ${{ runner.temp }}/central-deployment-bundle.zip
             ${{ runner.temp }}/release-key.asc
           if-no-files-found: error
