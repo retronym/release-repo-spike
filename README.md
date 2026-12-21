@@ -16,10 +16,11 @@ The workflow uses standard release-engineering terms: verify the source, build a
 |---|---|---|
 | **Admission** (source verification) | The **Verify** job. It decides from the GitHub API alone whether a tag may be released, and resolves it to a commit SHA | SLSA Source track: reviewed, protected-branch source |
 | **Release candidate** | The unsigned files built from the verified SHA for the tag's version | — |
-| **Stage** | The **Stage** job builds the candidate and stages it, unsigned, as the workflow artifact `candidate`, with a SHA-256 manifest | Old OSSRH: a staging repository. Portal: an uploaded deployment that is not yet published |
+| **Stage** | The **Stage** job builds the candidate and stages it, unsigned, as the workflow artifact `candidate` | Old OSSRH: a staging repository. Portal: an uploaded deployment that is not yet published |
 | **Promotion gate** | The `release` environment: a required reviewer who is not the dispatcher, admin bypass off, `main` only | — |
-| **Promote** | The **Promote** job, after approval. It checks the staged candidate against its manifest, signs it and assembles the deployment bundle. Upload is a dry run here | Portal: upload the bundle as a *deployment*, then *publish* it (or *drop* it) |
-| **Build once, promote** | The bytes promoted are the bytes staged. Promote never rebuilds; the manifest digest ties the two jobs together | Same principle as promoting a binary between repositories |
+| **Inspection** | The **Inspect** job runs no project code. It checks the candidate's coordinates and computes the SHA-256 manifest the approver reviews | Portal: validation of an uploaded deployment |
+| **Promote** | The **Promote** job, after approval. It recomputes the manifest and requires Inspect's digest, signs it and assembles the deployment bundle. Upload is a dry run here | Portal: upload the bundle as a *deployment*, then *publish* it (or *drop* it) |
+| **Build once, promote** | The bytes promoted are the bytes staged. Promote never rebuilds; the manifest digest from Inspect ties the approved bytes to the signed bytes | Same principle as promoting a binary between repositories |
 | **Deployment bundle** | `central-deployment-bundle.zip`: Maven repository layout with `.asc`, `.md5`, `.sha1` | Portal upload format |
 | **Provenance / attestation** | `attest-build-provenance` over the promoted jars and POMs, signed as this repository's `release.yml` | SLSA Build provenance |
 
@@ -40,7 +41,8 @@ flowchart TB
     direction TB
     DISPATCH["workflow_dispatch<br/>repo + tag"] --> V["Verify<br/>API only, no code, no secrets"]
     V -- "commit SHA" --> B["Stage<br/>rebuild from source: compile + package<br/>(no tests) on release repo runner<br/>no secrets, no token permissions"]
-    B -- "staged candidate:<br/>unsigned files +<br/>SHA-256 manifest" --> GATE{{"Promotion gate<br/>environment release:<br/>required reviewer"}}
+    B -- "staged candidate:<br/>unsigned files" --> I["Inspect<br/>no project code:<br/>coordinates + SHA-256 manifest"]
+    I -- "manifest digest" --> GATE{{"Promotion gate<br/>environment release:<br/>required reviewer"}}
     GATE --> P["Promote<br/>check, sign, bundle<br/>signing key, no project code"]
     POLL["poll.yml (optional)<br/>scheduled"] -.-> DISPATCH
   end
@@ -61,7 +63,8 @@ The library repository is only ever *read*: through the public API in Verify and
 | CI | Library repo, its own runners, on every PR and push to `main` | Yes | Compiles and **tests** (`sbt +test`). Its outputs are thrown away | Library repo's own; cache allowed |
 | Verify | Release repo | No | Reads the API to check that CI **succeeded on push for this exact SHA** | None |
 | Stage | Release repo, fresh runner | Yes | **Rebuilds from source** at the verified SHA: compiles and packages (`+publish` to a local directory). **Does not run tests.** Its output is the candidate that gets signed | None; `permissions: {}`, `cache-mode: none` |
-| Promote | Release repo, fresh runner | No | Checks, signs and bundles Stage's bytes. Only this repo's scripts and gpg run | `release` environment secrets |
+| Inspect | Release repo, fresh runner | No | Checks the candidate's coordinates and computes the manifest the approver sees. Stage's own summary and outputs are ignored, because project code wrote them | None |
+| Promote | Release repo, fresh runner | No | Recomputes the manifest, requires Inspect's digest, then signs and bundles Stage's bytes. Only this repo's scripts and gpg run | `release` environment secrets |
 
 So tests run once, in the library repository. The release repository relies on their result for the same commit rather than rerunning them, but it does not reuse CI's binaries: the released jars come from Stage's clean, cache-free rebuild. That keeps anything in the library repo's caches or runners out of the release, at the cost of one more compile.
 
@@ -76,6 +79,7 @@ sequenceDiagram
   participant Lib as Library repo
   participant V as Verify job
   participant B as Stage job
+  participant I as Inspect job
   participant Env as Environment "release"
   participant P as Promote job
 
@@ -87,13 +91,15 @@ sequenceDiagram
   V-->>V: summary: checks, PR, approver, build files changed since last release
   V->>B: commit SHA, version
   B->>Lib: checkout at SHA (no credentials persisted)
-  B-->>B: build release candidate (sbt +publish to a local directory)<br/>stage it unsigned as artifact "candidate" with a SHA-256 manifest
-  B-->>B: summary: every file hash, manifest digest
-  B->>Env: request promotion (deployment to "release")
+  B-->>B: build release candidate (sbt +publish to a local directory)<br/>stage it unsigned as artifact "candidate"
+  B->>I: candidate (Stage's summary and outputs are not used)
+  I-->>I: no project code: check coordinates, SHA-256 manifest
+  I-->>I: summary: every file hash, manifest digest
+  I->>Env: request promotion (deployment to "release")
   Env->>Rev: Review deployments
   Rev->>Env: approve (after reading both summaries)
   Env->>P: release secrets
-  P-->>P: manifest digest = Stage output? files = manifest?<br/>paths = group/version?
+  P-->>P: recompute manifest, = Inspect's digest?<br/>paths = group/version?
   P-->>P: gpg sign, md5/sha1, zip bundle
   P-->>P: attest build provenance
   P-->>Dev: central-deployment-bundle.zip (dry run: no upload)
@@ -146,15 +152,17 @@ flowchart TB
   end
   subgraph T["Trusted: release repository main + environment"]
     VJ["Verify: API reads only"]
+    IJ["Inspect: no project code<br/>manifest shown to approver"]
     PJ["Promote: signing key<br/>runs only release-repo scripts"]
   end
   W -- "public API reads" --> VJ
   CODE --> BJ
-  BJ -- "files + manifest<br/>(hashes shown to approver,<br/>re-checked in Promote)" --> PJ
+  BJ -- "candidate files only<br/>(summary and outputs ignored)" --> IJ
+  IJ -- "manifest digest<br/>(re-checked in Promote)" --> PJ
   H(["Human approval"]) --> PJ
 ```
 
-The Stage → Promote edge is where the design still needs trust. Build code running in Stage cannot reach the key, but it decides what bytes get signed.
+The Stage → Inspect edge is where the design still needs trust. Build code running in Stage cannot reach the key, but it decides what bytes get signed. It also controls everything else Stage writes: the job summary, job outputs and `$GITHUB_ENV`. So nothing downstream reads them, and the approver should trust only the Verify and Inspect summaries.
 
 ### Threats and mitigations
 
@@ -166,9 +174,10 @@ The Stage → Promote edge is where the design still needs trust. Build code run
 | 4 | Mirrored tags trigger a workflow file supplied by the attacker | Tags are never mirrored here. `release.yml` triggers only on `workflow_dispatch` and always runs from this repo's `main` | Design and environment branch policy (`main` only) | None if the rule holds; adding any `push: tags` trigger would undo it |
 | 5 | Cache poisoned by pull-request CI is restored in a release | Separate repository (separate cache scope) and `cache-mode: none` on every job. No `cache:` on setup-java; `disk-cache: false` on setup-sbt | GitHub (`cache-mode`) | None found |
 | 6 | Malicious build code reads the key | Stage and Promote are separate jobs on separate runners. Stage gets no secret and `permissions: {}` | Workflow structure | None found |
-| 7 | Malicious build code tampers with this release's artifacts | Hashes are shown to the approver. Build-definition files changed since the last release are listed. sbt jars are reproducible, so a rebuild can be compared | Human review | **Real.** Noticing it relies on a careful approver; an independent rebuild job would stop it (not built) |
-| 8 | Build code emits extra artifacts, or artifacts for other coordinates or versions | Promote checks every path against the configured group, the tag's version and an allowed file-name pattern | Workflow code (`publish.sh`) | Artifact IDs within the group are not pinned |
-| 9 | The artifact is swapped between Stage and Promote | The manifest digest passes as a job output. Promote checks the digest, then every file against the manifest, and rejects extra files | Workflow code | None found |
+| 7 | Malicious build code tampers with this release's artifacts | Hashes, computed by Inspect, are shown to the approver. Build-definition files changed since the last release are listed. sbt jars are reproducible, so a rebuild can be compared | Human review | **Real.** Noticing it relies on a careful approver; an independent rebuild, compared in Inspect, would stop it (not built) |
+| 7a | Malicious build code writes a misleading job summary (fake checks, fake hashes) or forges Stage's job outputs | Nothing downstream reads Stage's summary or outputs. Inspect recomputes the manifest from the files; Promote recomputes it again and requires Inspect's digest | Workflow structure | The approver must know to ignore Stage's summary; it still appears on the run page |
+| 8 | Build code emits extra artifacts, or artifacts for other coordinates or versions | Promote checks every path against the configured group, the tag's version and an allowed file-name pattern | Workflow code (`candidate.sh`, in Inspect and Promote) | Artifact IDs within the group are not pinned |
+| 9 | The candidate changes between approval and signing | Promote recomputes the manifest from the files it downloaded and requires the digest Inspect showed the approver; extra or altered files change the digest | Workflow code | None found |
 | 10 | A compromised third-party action | Every action is pinned by commit SHA. Promote uses only checkout, download-artifact, attest-build-provenance and upload-artifact | Workflow code | Code at a pinned SHA is trusted as-is; composite actions may pull further dependencies (setup-sbt fetches a verification policy) |
 | 11 | A release-repo writer edits `release.yml` to dump the key | `main` changes only through PRs (ruleset, no bypass actors). The environment accepts deployments from `main` only | GitHub settings | The spike's ruleset requires 0 approvals (single account). Production needs ≥1 approval and CODEOWNERS on `.github/` and `scripts/` |
 | 12 | A release-repo writer dispatches a release of an arbitrary commit | The commit must pass Verify, and Promote needs an approver who is not the dispatcher | Workflow code and `prevent_self_review` | Two colluding maintainers |
@@ -193,7 +202,7 @@ On GitHub's Free and Team plans, environment required reviewers and blocking adm
    gh workflow run release.yml -R retronym/release-repo-spike -f repo=retronym/release-spike-lib -f tag=v1.2.3
    ```
 
-4. A second maintainer opens the run and reads the Verify and Stage summaries, then approves the `release` deployment. GitHub does not let the dispatcher approve.
+4. A second maintainer opens the run and reads the Verify and Inspect summaries (not Stage's, which project code wrote), then approves the `release` deployment. GitHub does not let the dispatcher approve.
 5. Download `central-deployment-bundle` from the run. In a real setup, Promote would upload it to the Central Portal.
 
 ## Adding a library
@@ -226,10 +235,10 @@ Add an entry to [`config/repos.json`](config/repos.json) through a pull request:
 
 | Path | Purpose |
 |---|---|
-| [`.github/workflows/release.yml`](.github/workflows/release.yml) | Verify → Stage → Promote |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) | Verify → Stage → Inspect → Promote |
 | [`.github/workflows/poll.yml`](.github/workflows/poll.yml) | Scheduled dispatch for new `vX.Y.Z` tags |
 | [`scripts/verify.sh`](scripts/verify.sh) | Release preconditions, via the GitHub API |
-| [`scripts/stage-manifest.sh`](scripts/stage-manifest.sh) | Staging manifest and summary |
+| [`scripts/candidate.sh`](scripts/candidate.sh) | Candidate coordinate checks and manifest, shared by Inspect and Promote |
 | [`scripts/promote.sh`](scripts/promote.sh) | Promotion checks, signing, deployment bundle |
 | [`scripts/configure-github.sh`](scripts/configure-github.sh) | Release repository settings |
 | [`config/repos.json`](config/repos.json) | Allowed libraries, group, CI workflow, build command |

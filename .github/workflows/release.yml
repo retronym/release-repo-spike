@@ -44,12 +44,11 @@ jobs:
   stage:
     name: Build and stage candidate
     # Build the release candidate from the verified commit and stage it, unsigned, as a workflow artifact.
-    # Runs project code: no secrets, no token permissions, no cache.
+    # Runs project code: no secrets, no token permissions, no cache. Project code controls this job's
+    # summary, outputs and environment, so nothing downstream reads them; Inspect recomputes everything.
     needs: verify
     runs-on: ubuntu-latest
     permissions: {}
-    outputs:
-      manifest_sha256: ${{ steps.manifest.outputs.manifest_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,11 +78,6 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
           STAGING: ${{ runner.temp }}/staging/repo
         run: bash -c "$BUILD"
-      - id: manifest
-        name: Write the staging manifest
-        env:
-          STAGING: ${{ runner.temp }}/staging
-        run: release/scripts/stage-manifest.sh
       - name: Stage the candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -92,11 +86,51 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  inspect:
+    name: Inspect candidate
+    # Runs no project code. Computes the manifest the approver reviews before the promotion gate,
+    # and that Promote is held to.
+    needs: [verify, stage]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      manifest_sha256: ${{ steps.inspect.outputs.manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate
+          path: ${{ runner.temp }}/candidate
+      - id: inspect
+        name: Check coordinates and write the manifest
+        env:
+          CANDIDATE: ${{ runner.temp }}/candidate
+          GROUP: ${{ needs.verify.outputs.group }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          manifest=$RUNNER_TEMP/MANIFEST.sha256
+          digest=$(release/scripts/candidate.sh "$CANDIDATE" "$manifest")
+          echo "manifest_sha256=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Release candidate, as inspected"
+            echo "Computed in a job that ran no project code. Promote signs these files only if it recomputes the same manifest."
+            echo
+            echo "Manifest sha256: \`$digest\`"
+            echo
+            echo '```'
+            sed 's|  repo/|  |' "$manifest"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   promote:
     name: Promote candidate
     # Promotion: after a required reviewer approves, check the staged candidate, sign it and assemble
     # the Central Portal deployment bundle. Holds the signing key; runs no project code.
-    needs: [verify, stage]
+    needs: [verify, inspect]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -115,7 +149,7 @@ jobs:
       - name: Check, sign and bundle
         env:
           STAGING: ${{ runner.temp }}/staging
-          EXPECTED_MANIFEST_SHA256: ${{ needs.stage.outputs.manifest_sha256 }}
+          EXPECTED_MANIFEST_SHA256: ${{ needs.inspect.outputs.manifest_sha256 }}
           GROUP: ${{ needs.verify.outputs.group }}
           VERSION: ${{ needs.verify.outputs.version }}
           PGP_SECRET_KEY: ${{ secrets.PGP_SECRET_KEY }}
